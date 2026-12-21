@@ -1,0 +1,6 @@
+id=equiloud
+name=EquiLoud
+version=v0.1.0
+versionCode=1
+author=EquiLoud
+description=ISO 226 equal-loudness compensation for low and mid volume playback. Insert effect applied to the music stream.

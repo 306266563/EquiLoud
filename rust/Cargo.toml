@@ -1,0 +1,21 @@
+[package]
+name = "equiloud"
+version = "0.1.0"
+edition = "2021"
+description = "Equal-loudness compensation audio effect for Android"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "equiloud"
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "selftest"
+path = "src/bin/selftest.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"
+codegen-units = 1
+strip = true
