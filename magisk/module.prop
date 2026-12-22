@@ -1,7 +1,7 @@
 id=equiloud
 name=EquiLoud
-version=v0.2.0
-versionCode=3
+version=v0.2.1
+versionCode=4
 author=SakuraTears
 description=ISO 226 equal-loudness compensation with a speaker-tuned Harman voicing that grows as volume drops. Insert effect applied to the music stream.
 updateJson=https://raw.githubusercontent.com/306266563/EquiLoud/main/update.json

@@ -56,14 +56,14 @@ installer is `customize.sh`, which each manager sources through its own
 `install_module` path, so nothing under `META-INF/` is needed.
 
 ```sh
-adb push EquiLoud-v0.2.0.zip /data/local/tmp/
+adb push EquiLoud-v0.2.1.zip /data/local/tmp/
 
 # Magisk
-adb shell su -c "magisk --install-module /data/local/tmp/EquiLoud-v0.2.0.zip"
+adb shell su -c "magisk --install-module /data/local/tmp/EquiLoud-v0.2.1.zip"
 # KernelSU
-adb shell su -c "ksud module install /data/local/tmp/EquiLoud-v0.2.0.zip"
+adb shell su -c "ksud module install /data/local/tmp/EquiLoud-v0.2.1.zip"
 # APatch
-adb shell su -c "apd module install /data/local/tmp/EquiLoud-v0.2.0.zip"
+adb shell su -c "apd module install /data/local/tmp/EquiLoud-v0.2.1.zip"
 
 adb reboot
 ```

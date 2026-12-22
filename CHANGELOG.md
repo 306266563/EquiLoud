@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [EquiLoud 0.2.1] - 2026-12-22
+
+### Fixed
+
+- In-place upgrade over an older EquiLoud that is still enabled no longer
+  aborts with `already declares equiloud` (seen on APatch as
+  `! /vendor/etc/audio_effects.xml already declares equiloud` followed by
+  `Error: Failed to install module script`). While the installer runs, the old
+  module's overlay is still mounted and the source config already carries the
+  three lines EquiLoud injected. `magisk/customize.sh` now strips lines that
+  match its own injection exactly (library, effect, apply) before injecting
+  again, so an upgrade yields the same config as a fresh install. A
+  declaration of `equiloud` that is not ours still aborts.
+- OEM configs whose `<postprocess/>` is self-closing are accepted: the
+  postprocess check now counts `<postprocess` elements on both sides instead of
+  comparing `</postprocess>` close tags.
+
+### Added
+
+- `test/installer_upgrade_test.sh` runs the real installer against fixtures for
+  clean installs, upgrades over a mounted old overlay, whitespace/CRLF variants
+  of the old injected lines, and foreign-declaration rejection (9 cases).
+
 ## [EquiLoud 0.2.0] - 2026-12-22
 
 ### Added
@@ -138,6 +161,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `test/xml_inject.py` reference implementation and four `audio_effects.xml`
   fixtures.
 
-[Unreleased]: https://github.com/306266563/EquiLoud/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/306266563/EquiLoud/compare/v0.2.1...HEAD
+[EquiLoud 0.2.1]: https://github.com/306266563/EquiLoud/compare/v0.2.0...v0.2.1
+[EquiLoud 0.2.0]: https://github.com/306266563/EquiLoud/releases/tag/v0.2.0
 [EquiLoud 0.1.1]: https://github.com/306266563/EquiLoud/compare/v0.1.0...v0.1.1
 [EquiLoud 0.1.0]: https://github.com/306266563/EquiLoud/releases/tag/v0.1.0

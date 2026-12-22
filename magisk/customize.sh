@@ -40,8 +40,10 @@ for d in "$MODPATH/system/$LIBDIR/soundfx" "$MODPATH/system/vendor/$LIBDIR/sound
 done
 ui_print "- library staged: system/$LIBDIR/soundfx, system/vendor/$LIBDIR/soundfx"
 
+# Installer tests point EQUILOUD_XML_CANDIDATES at a fixture; on device it stays unset.
+XML_CANDIDATES="${EQUILOUD_XML_CANDIDATES:-/vendor/etc/audio_effects.xml /odm/etc/audio_effects.xml /system/etc/audio_effects.xml}"
 XML_SRC=""
-for c in /vendor/etc/audio_effects.xml /odm/etc/audio_effects.xml /system/etc/audio_effects.xml; do
+for c in $XML_CANDIDATES; do
   if [ -f "$c" ]; then
     XML_SRC="$c"
     break
@@ -53,8 +55,6 @@ XML_TARGET="$MODPATH/system$XML_SRC"
 ui_print "- config: $XML_SRC"
 
 mkdir -p "${XML_TARGET%/*}" || abort "! cannot create config dir"
-
-grep -q "name=\"$NAME\"" "$XML_SRC" && abort "! $XML_SRC already declares $NAME"
 
 LIB_LINE="        <library name=\"$NAME\" path=\"lib$NAME.so\"/>"
 EFF_LINE="        <effect name=\"$NAME\" library=\"$NAME\" uuid=\"$UUID\"/>"
@@ -70,6 +70,37 @@ PP_BLOCK="    <postprocess>
 $APPLY_LINE
         </stream>
     </postprocess>"
+
+# An older EquiLoud that is still installed keeps its overlay mounted while
+# the new package is being installed, so $XML_SRC is that old module's output:
+# the original file plus the three lines injected above. Strip lines that
+# match our own injection exactly, so an in-place upgrade starts from the same
+# base as a fresh install. Any other use of the name is still a conflict.
+XML_BASE="$MODPATH/.audio_effects.base"
+: > "$XML_BASE" || abort "! cannot write $XML_BASE"
+INJ_LIB_C=$(printf '%s' "$LIB_LINE" | tr -d '[:space:]')
+INJ_EFF_C=$(printf '%s' "$EFF_LINE" | tr -d '[:space:]')
+INJ_APPLY_C=$(printf '%s' "$APPLY_LINE" | tr -d '[:space:]')
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    *"name=\"$NAME\""*|*"effect=\"$NAME\""*)
+      # Compare with all whitespace removed, so indentation, CRLF and a
+      # space before "/>" in an older copy do not hide an injected line.
+      squeezed=$(printf '%s' "$line" | tr -d '[:space:]')
+      if [ "$squeezed" = "$INJ_LIB_C" ] || \
+         [ "$squeezed" = "$INJ_EFF_C" ] || \
+         [ "$squeezed" = "$INJ_APPLY_C" ]; then
+        continue
+      fi
+      ;;
+  esac
+  printf '%s\n' "$line" >> "$XML_BASE"
+done < "$XML_SRC"
+
+if grep -q "\"$NAME\"" "$XML_BASE"; then
+  rm -f "$XML_BASE"
+  abort "! $XML_SRC already declares $NAME"
+fi
 
 lib_added=0
 eff_added=0
@@ -150,7 +181,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   esac
 
   printf '%s\n' "$line" >> "$XML_TARGET"
-done < "$XML_SRC"
+done < "$XML_BASE"
 
 [ "$lib_added" -eq 1 ] || abort "! no <libraries> anchor and no root close tag"
 [ "$eff_added" -eq 1 ] || abort "! no <effects> anchor and no root close tag"
@@ -159,17 +190,21 @@ done < "$XML_SRC"
 n_lib=$(grep -c '<library ' "$XML_TARGET")
 n_eff=$(grep -c '<effect ' "$XML_TARGET")
 n_apply=$(grep -c "apply effect=\"$NAME\"" "$XML_TARGET")
-o_lib=$(grep -c '<library ' "$XML_SRC")
-o_eff=$(grep -c '<effect ' "$XML_SRC")
+o_lib=$(grep -c '<library ' "$XML_BASE")
+o_eff=$(grep -c '<effect ' "$XML_BASE")
 
 [ "$n_lib" -eq $((o_lib + 1)) ] || abort "! library count $n_lib, expected $((o_lib + 1))"
 [ "$n_eff" -eq $((o_eff + 1)) ] || abort "! effect count $n_eff, expected $((o_eff + 1))"
 [ "$n_apply" -ge 1 ] || abort "! apply entry missing"
 
-[ "$(grep -c '</libraries>' "$XML_TARGET")" -eq "$(grep -c '</libraries>' "$XML_SRC")" ] || abort "! </libraries> imbalance"
-[ "$(grep -c '</effects>' "$XML_TARGET")" -eq "$(grep -c '</effects>' "$XML_SRC")" ] || abort "! </effects> imbalance"
-[ "$(grep -c '</postprocess>' "$XML_TARGET")" -eq "$(grep -c '</postprocess>' "$XML_SRC")" ] || abort "! </postprocess> imbalance"
+[ "$(grep -c '</libraries>' "$XML_TARGET")" -eq "$(grep -c '</libraries>' "$XML_BASE")" ] || abort "! </libraries> imbalance"
+[ "$(grep -c '</effects>' "$XML_TARGET")" -eq "$(grep -c '</effects>' "$XML_BASE")" ] || abort "! </effects> imbalance"
+# A self-closing <postprocess/> in the base becomes one open/close pair, so
+# compare the number of postprocess elements (open, close or self-closing).
+[ "$(grep -c '<postprocess' "$XML_TARGET")" -eq "$(grep -c '<postprocess' "$XML_BASE")" ] || abort "! <postprocess> imbalance"
 [ "$(grep -c '</audio_effects_conf>' "$XML_TARGET")" -eq 1 ] || abort "! root close tag count"
+
+rm -f "$XML_BASE"
 
 ui_print "- injected: 1 library, 1 effect, $n_apply postprocess apply"
 
