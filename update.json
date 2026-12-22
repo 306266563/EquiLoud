@@ -1,6 +1,6 @@
 {
-  "version": "v0.1.1",
-  "versionCode": 2,
-  "zipUrl": "https://github.com/306266563/EquiLoud/releases/download/v0.1.1/EquiLoud-v0.1.1.zip",
-  "changelog": "v0.1.1\n- 兼容 KernelSU / APatch，三家管理器共用同一个 zip\n- 修正 vendor 库与 audio_effects.xml 的 SELinux 标签\n- KernelSU 无 metamodule 时库目录自动 bind 兜底\n- 新增云更新 update.json 与模块自更新 action.sh"
+  "version": "v0.2.0",
+  "versionCode": 3,
+  "zipUrl": "https://github.com/306266563/EquiLoud/releases/download/v0.2.0/EquiLoud-v0.2.0.zip",
+  "changelog": "v0.2.0\n- 新增外放版 Harman 音色层（180/450/3k/9k 四段），随音量自动加重\n- 低音量等响补偿加量：phon 斜率 1.5，单段提升上限 18 dB\n- 状态卡新增 volume 行，可确认音量与效果已生效"
 }
