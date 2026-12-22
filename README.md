@@ -12,24 +12,41 @@ sound level drops. A mix that is balanced at 85 dB SPL becomes thin and hollow a
 60 phon. EquiLoud reads the numeric volume the framework pushes through
 `EFFECT_CMD_SET_VOLUME`, derives an approximate listening level in phon, and
 computes the frequency response correction that maps that level back onto the
-reference curve. The correction is realised as a 16-section peaking biquad cascade
-followed by a soft limiter.
+reference curve. The correction is realised as a 16-section peaking biquad cascade,
+a 4-section Harman-flavoured voicing layer (v0.2), and a soft limiter.
 
-At full volume the correction is identically 0 dB, so the effect is transparent.
-As volume falls, low-frequency gain rises monotonically and the midrange stays put:
+Since v0.2.0 (compile-time mode `harman`, the default):
 
-| volume | level   | 50 Hz    | 1 kHz | 2 kHz   |
-|--------|---------|----------|-------|---------|
-| 0 dB   | 90 phon | 0.00 dB  | 0 dB  | 0.00 dB |
-| -10 dB | 80 phon | +4.20 dB | 0 dB  | -0.29 dB|
-| -20 dB | 70 phon | +8.38 dB | 0 dB  | -0.59 dB|
-| -30 dB | 60 phon | +12.55 dB| 0 dB  | -0.89 dB|
-| -40 dB | 50 phon | +16.67 dB| 0 dB  | -1.21 dB|
-| -50 dB | 40 phon | +20.72 dB| 0 dB  | -1.55 dB|
-| -60 dB | 30 phon | +24.65 dB| 0 dB  | -1.93 dB|
+- the phon estimate follows `phon = clamp(90 + 1.5 * volume_db, 30, 90)`, so
+  -15 dB lands on 67.5 phon instead of 75 phon;
+- the per-band design target is clamped to an 18 dB boost ceiling;
+- on top of the equal-loudness target a speaker-tuned Harman voicing is mixed in:
+  +5.0 dB @ 180 Hz (Q 0.8), +1.5 dB @ 450 Hz (Q 1.0), +2.0 dB @ 3 kHz (Q 1.0)
+  and a +2.5 dB @ 9 kHz high shelf (Q 0.707). Its weight is
+  `w = 0.35 + 0.65 * min(1, |volume_db| / 15)`: 35% at full volume, 100% at
+  -15 dB and below.
 
-The per-band design targets are clamped to a 15 dB boost ceiling, so the cascade
-saturates around 15 dB in the 20–80 Hz region at the lowest steps.
+Measured response of the real 16+4 biquad cascade (48 kHz, dB):
+
+| volume | phon | w    | 50 Hz  | 100 Hz | 180 Hz | 200 Hz | 1 kHz | 3 kHz | 9 kHz |
+|--------|------|------|--------|--------|--------|--------|-------|-------|-------|
+| 0 dB   | 90   | 0.35 | +0.22  | +0.91  | +1.85  | +1.83  | +0.30 | +0.73 | +0.51 |
+| -6 dB  | 81   | 0.61 | +4.32  | +4.38  | +5.20  | +5.07  | +0.63 | +1.29 | +1.10 |
+| -12 dB | 72   | 0.87 | +8.44  | +7.83  | +8.53  | +8.29  | +0.97 | +1.86 | +1.69 |
+| -15 dB | 67.5 | 1.00 | +10.36 | +9.54  | +10.19 | +9.89  | +1.14 | +2.14 | +1.99 |
+
+The equal-loudness part alone stays within 0.27 dB of 0 dB at 1 kHz; the extra
+~1 dB there is the low tail of the 180 Hz warmth section. The 16-section fit
+stays within 0.51 dB of target on every anchor at 48 kHz (worst at 20 kHz). At
+full volume the effect is no longer strictly transparent: the voicing keeps a
+35% flavour (+0.2 dB at 50 Hz, +1.8 dB at 180 Hz, +0.5 dB at 9 kHz).
+
+Set `HARMAN = false` in `rust/src/filter.rs` to rebuild the legacy `iso` behaviour
+(k = 1.0, 15 dB ceiling, no voicing); v0.2.0 has no runtime switch. The limiter
+starts at |x| = 0.90 and saturates at 0.999. Worst case (full-scale 50 Hz sine
+with the volume gain applied first) it engages on 31.7% of frames at 0 dB and 0%
+at -6 dB and below; a six-partial music-like signal peaking at 0.5 stays at
+0.00% at every tested volume.
 
 ## Install
 
@@ -39,14 +56,14 @@ installer is `customize.sh`, which each manager sources through its own
 `install_module` path, so nothing under `META-INF/` is needed.
 
 ```sh
-adb push EquiLoud-v0.1.1.zip /data/local/tmp/
+adb push EquiLoud-v0.2.0.zip /data/local/tmp/
 
 # Magisk
-adb shell su -c "magisk --install-module /data/local/tmp/EquiLoud-v0.1.1.zip"
+adb shell su -c "magisk --install-module /data/local/tmp/EquiLoud-v0.2.0.zip"
 # KernelSU
-adb shell su -c "ksud module install /data/local/tmp/EquiLoud-v0.1.1.zip"
+adb shell su -c "ksud module install /data/local/tmp/EquiLoud-v0.2.0.zip"
 # APatch
-adb shell su -c "apd module install /data/local/tmp/EquiLoud-v0.1.1.zip"
+adb shell su -c "apd module install /data/local/tmp/EquiLoud-v0.2.0.zip"
 
 adb reboot
 ```
@@ -94,8 +111,12 @@ Two paths, both driven by `update.json` in the repo root (served from
   `module.prop`, and make sure the release asset named by `zipUrl` exists before
   bumping `versionCode`.
 - **On-device self-update.** `service.sh` calls `update.sh check` once the boot
-  completes; `action.sh` (the module Action button) forces a check immediately and
-  prints the boot report. `update.sh` fetches `update.json` (curl, then wget, then
+  completes; `action.sh` (the module Action button) prints a status card (live
+  library, live config, audioserver, effect state, and the last volume line the
+  engine reported, read from `/data/local/tmp/equiloud_fx.log` or logcat tag
+  `EquiLoud`) and forces a check immediately.
+  The raw boot report stays in `/data/local/tmp/equiloud.log`.
+  `update.sh` fetches `update.json` (curl, then wget, then
   busybox wget), compares `versionCode` with the installed `module.prop`, and when
   a newer build exists downloads the zip to `/data/adb/equiloud/dl/`, checks the
   `PK` signature and a minimum size, then hands it to the manager's CLI:
@@ -118,29 +139,40 @@ config line is present, the library failed to load: check
 `adb logcat -b all | grep -i -E 'equiloud|EffectsFactory'` for a dlopen error or an
 `AELI` version mismatch.
 
+The engine logs one line per 0.5 dB volume change (and on init) to
+`/data/local/tmp/equiloud_fx.log` and to logcat tag `EquiLoud`, in the form
+`vol=-12.0 dB phon=72.0 weight=0.87 boost=<largest section gain> dB volume`. Move the volume
+slider, then open the Action card: the `volume` row changing means the framework
+really delivers `EFFECT_CMD_SET_VOLUME`; a row stuck at `--  no data yet` means
+it does not (the effect then stays at the full-volume voicing).
+
 A/B listening check: play a track with sustained bass content, then step volume
-down from 100% to 30%. Low frequencies should stay present rather than thinning
-out; at 100% the sound must be unchanged from stock.
+down from 100% to 30%. Low frequencies should stay present and get noticeably
+fuller; at 100% only a light voicing remains.
 
 ## Tune
+
+`rust/src/filter.rs`
+
+| constant        | default | meaning                                              |
+|-----------------|---------|------------------------------------------------------|
+| `HARMAN`        | true    | compile-time mode: true = harman, false = legacy iso |
+| `REFERENCE_PHON`| 90.0    | listening level treated as flat                      |
+| `MIN_PHON`      | 30.0    | floor for the phon estimate                         |
+| `PHON_SLOPE`    | 1.5     | phon drop per dB of attenuation (`harman` only)     |
+| `MAX_BOOST_DB`  | 18.0    | per-band boost ceiling (`harman`; 15.0 in `iso`)     |
+| `SIGNATURE`     | 4 bands | Harman voicing: 180/450/3000 Hz peaking, 9 kHz shelf |
+| `CENTERS`       | 16 bands, 20 Hz–16 kHz | peaking filter centres              |
+| `Q`             | 1.5     | equal-loudness section Q                             |
+| `RIDGE`         | 0.08    | least-squares ridge term                             |
+| `PASSES`        | 3       | design iterations                                    |
 
 `rust/src/engine.rs`
 
 | constant             | default | meaning                                    |
 |----------------------|---------|--------------------------------------------|
-| `REFERENCE_PHON`     | 90.0    | listening level treated as flat            |
-| `MIN_PHON`           | 30.0    | floor for the phon estimate                |
-| `MAX_BOOST_DB`       | 15.0    | boost ceiling per band                     |
 | `REDESIGN_THRESHOLD_DB` | 0.35 | volume change that triggers a redesign     |
-
-`rust/src/filter.rs`
-
-| constant    | default | meaning                      |
-|-------------|---------|------------------------------|
-| `CENTERS`   | 16 bands, 20 Hz–16 kHz | peaking filter centres |
-| `Q`         | 1.5     | section Q                    |
-| `RIDGE`     | 0.08    | least-squares ridge term     |
-| `PASSES`    | 3       | design iterations            |
+| `DIAG_PATH`          | /data/local/tmp/equiloud_fx.log | last-volume log file   |
 
 Design rebuilds are cheap and run only when the volume moves past the threshold,
 never inside the audio callback's inner loop.
@@ -154,12 +186,15 @@ cargo run --release --bin selftest
 ```
 
 The selftest cross-checks the ISO 226 implementation against A-weighting, verifies
-curve monotonicity, reports the fit residual per band, walks the volume steps,
-measures the true chain peak with the volume gain applied before the compensation,
-checks every common sample rate, and runs five seconds of full-scale input looking
-for state divergence. Current figures: worst fit residual 1.18 dB at 20 kHz,
-single-section peak boost 11.33 dB, limiter engagement 28.1% of frames at 0 dB
-volume and 0% below -6 dB.
+curve monotonicity, reports the 16+4 section fit residual, walks the volume steps
+with both the analytical and the biquad-cascade response, measures the true chain
+peak with the volume gain applied before the compensation, checks every common
+sample rate, runs five seconds of full-scale input looking for state divergence,
+and prints the v0.2 acceptance table (0/-6/-12/-15 dB, 50 Hz–10 kHz). Current
+figures: worst anchor residual 0.51 dB at 20 kHz, single-section peak boost
+9.81 dB, 1 kHz equal-loudness error 0.27 dB, -15 dB @ 180 Hz total +10.19 dB,
+limiter engagement 31.7% of frames for a full-scale 50 Hz sine at 0 dB and 0%
+below -6 dB, 0.00% for a 0.5-peak multi-partial signal at all volumes.
 
 Android cross-compilation without an NDK:
 

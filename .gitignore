@@ -1,4 +1,5 @@
 target/
+target-gnu/
 build/
 __pycache__/
 *.pyc

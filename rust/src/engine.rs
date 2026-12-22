@@ -1,12 +1,16 @@
 use crate::abi::*;
-use crate::filter::{self, Coeffs, Design, State, MAX_CHANNELS, SECTIONS};
+use crate::filter::{self, Coeffs, Design, State, MAX_CHANNELS, SECTIONS, SIG_SECTIONS};
 use core::ffi::c_void;
 
-const REFERENCE_PHON: f64 = 90.0;
-const MIN_PHON: f64 = 30.0;
-const MAX_BOOST_DB: f64 = 15.0;
 const MIN_CUT_DB: f64 = 0.0;
 const REDESIGN_THRESHOLD_DB: f32 = 0.35;
+const DIAG_PATH: &str = "/data/local/tmp/equiloud_fx.log";
+
+#[cfg(target_os = "android")]
+#[link(name = "log")]
+extern "C" {
+    fn __android_log_write(prio: i32, tag: *const core::ffi::c_char, text: *const core::ffi::c_char) -> i32;
+}
 
 #[inline]
 fn channel_count(mask: u32) -> usize {
@@ -35,15 +39,19 @@ pub struct Engine {
     channels: usize,
     format: u32,
     volume_db: f32,
+    last_log_db: f32,
     active_phon: f64,
+    active_weight: f32,
     design: Design,
     states: [[State; SECTIONS]; MAX_CHANNELS],
+    sig_states: [[State; SIG_SECTIONS]; MAX_CHANNELS],
     enabled: bool,
 }
 
 impl Engine {
     fn new() -> Self {
-        let design = filter::design(48000.0, REFERENCE_PHON, REFERENCE_PHON, MAX_BOOST_DB, MIN_CUT_DB);
+        let weight = filter::signature_weight(0.0);
+        let design = filter::design(48000.0, filter::REFERENCE_PHON, filter::REFERENCE_PHON, filter::max_boost_db(), MIN_CUT_DB, weight);
         Engine {
             itfe: &INTERFACE,
             config: EffectConfig {
@@ -54,15 +62,41 @@ impl Engine {
             channels: 2,
             format: AUDIO_FORMAT_PCM_16_BIT,
             volume_db: 0.0,
-            active_phon: REFERENCE_PHON,
+            last_log_db: 0.0,
+            active_phon: filter::REFERENCE_PHON,
+            active_weight: weight,
             design,
             states: [[State::default(); SECTIONS]; MAX_CHANNELS],
+            sig_states: [[State::default(); SIG_SECTIONS]; MAX_CHANNELS],
             enabled: false,
         }
     }
 
     fn reset_state(&mut self) {
         self.states = [[State::default(); SECTIONS]; MAX_CHANNELS];
+        self.sig_states = [[State::default(); SIG_SECTIONS]; MAX_CHANNELS];
+    }
+
+    /// 诊断：最近一次收到的音量与据此算出的 phon/权重。
+    /// 先尝试追加到 /data/local/tmp/equiloud_fx.log（audioserver 可能被 SELinux 拒绝），
+    /// 同时写 logcat（tag=EquiLoud），Action 状态卡两处都会找。
+    fn diag_log(&self, note: &str) {
+        use std::io::Write;
+        let phon = filter::phon_for_volume(self.volume_db);
+        let weight = filter::signature_weight(self.volume_db);
+        let line = format!(
+            "vol={:+.1} dB phon={:.1} weight={:.2} boost={:+.1} dB {}",
+            self.volume_db, phon, weight, self.design.peak_boost_db, note
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(DIAG_PATH) {
+            let _ = writeln!(f, "{}", line);
+        }
+        #[cfg(target_os = "android")]
+        unsafe {
+            if let Ok(text) = std::ffi::CString::new(line) {
+                __android_log_write(4, b"EquiLoud\0".as_ptr() as *const core::ffi::c_char, text.as_ptr());
+            }
+        }
     }
 
     fn apply_config(&mut self, cfg: &EffectConfig) {
@@ -98,20 +132,30 @@ impl Engine {
             self.volume_db = db;
             self.redesign(false);
         }
+        if (db - self.last_log_db).abs() > 0.5 {
+            self.last_log_db = db;
+            self.diag_log("volume");
+        }
     }
 
     fn redesign(&mut self, force: bool) {
-        let phon = (REFERENCE_PHON + self.volume_db as f64).clamp(MIN_PHON, REFERENCE_PHON);
-        if !force && (phon - self.active_phon).abs() < REDESIGN_THRESHOLD_DB as f64 {
+        let phon = filter::phon_for_volume(self.volume_db);
+        let weight = filter::signature_weight(self.volume_db);
+        if !force
+            && (phon - self.active_phon).abs() < REDESIGN_THRESHOLD_DB as f64
+            && (weight - self.active_weight).abs() < 0.01
+        {
             return;
         }
         self.active_phon = phon;
+        self.active_weight = weight;
         self.design = filter::design(
             self.sample_rate,
-            REFERENCE_PHON,
+            filter::REFERENCE_PHON,
             phon,
-            MAX_BOOST_DB,
+            filter::max_boost_db(),
             MIN_CUT_DB,
+            weight,
         );
     }
 
@@ -159,23 +203,24 @@ impl Engine {
         let total = frames.saturating_mul(self.channels);
         let pre = self.preamp();
         let coeffs: [Coeffs; SECTIONS] = self.design.coeffs;
+        let sig: [Coeffs; SIG_SECTIONS] = self.design.sig;
 
         match self.format {
             AUDIO_FORMAT_PCM_FLOAT => {
                 let s = core::slice::from_raw_parts_mut(src as *mut f32, total);
                 let d = core::slice::from_raw_parts_mut(dst as *mut f32, total);
-                self.run_f32(s, d, pre, &coeffs, frames);
+                self.run_f32(s, d, pre, &coeffs, &sig, frames);
             }
             AUDIO_FORMAT_PCM_16_BIT => {
                 let s = core::slice::from_raw_parts_mut(src as *mut i16, total);
                 let d = core::slice::from_raw_parts_mut(dst as *mut i16, total);
-                self.run_i16(s, d, pre, &coeffs, frames);
+                self.run_i16(s, d, pre, &coeffs, &sig, frames);
             }
             other => {
                 if (other & 0x0000_001f) == 0x0000_0014 {
                     let s = core::slice::from_raw_parts_mut(src as *mut i32, total);
                     let d = core::slice::from_raw_parts_mut(dst as *mut i32, total);
-                    self.run_i32(s, d, pre, &coeffs, frames);
+                    self.run_i32(s, d, pre, &coeffs, &sig, frames);
                 } else {
                     core::ptr::copy_nonoverlapping(
                         src as *const u8,
@@ -195,6 +240,7 @@ impl Engine {
         d: &mut [f32],
         pre: f32,
         coeffs: &[Coeffs; SECTIONS],
+        sig: &[Coeffs; SIG_SECTIONS],
         frames: usize,
     ) {
         let ch = self.channels;
@@ -205,6 +251,10 @@ impl Engine {
                 let st = &mut self.states[c];
                 for k in 0..SECTIONS {
                     x = st[k].process(&coeffs[k], x);
+                }
+                let sst = &mut self.sig_states[c];
+                for k in 0..SIG_SECTIONS {
+                    x = sst[k].process(&sig[k], x);
                 }
                 d[idx] = filter::limit(x);
             }
@@ -218,6 +268,7 @@ impl Engine {
         d: &mut [i16],
         pre: f32,
         coeffs: &[Coeffs; SECTIONS],
+        sig: &[Coeffs; SIG_SECTIONS],
         frames: usize,
     ) {
         let ch = self.channels;
@@ -229,6 +280,10 @@ impl Engine {
                 let st = &mut self.states[c];
                 for k in 0..SECTIONS {
                     x = st[k].process(&coeffs[k], x);
+                }
+                let sst = &mut self.sig_states[c];
+                for k in 0..SIG_SECTIONS {
+                    x = sst[k].process(&sig[k], x);
                 }
                 let y = filter::limit(x) * 32768.0;
                 d[idx] = y.clamp(-32768.0, 32767.0) as i16;
@@ -243,6 +298,7 @@ impl Engine {
         d: &mut [i32],
         pre: f32,
         coeffs: &[Coeffs; SECTIONS],
+        sig: &[Coeffs; SIG_SECTIONS],
         frames: usize,
     ) {
         let ch = self.channels;
@@ -254,6 +310,10 @@ impl Engine {
                 let st = &mut self.states[c];
                 for k in 0..SECTIONS {
                     x = st[k].process(&coeffs[k], x);
+                }
+                let sst = &mut self.sig_states[c];
+                for k in 0..SIG_SECTIONS {
+                    x = sst[k].process(&sig[k], x);
                 }
                 let y = filter::limit(x) * 2_147_483_648.0;
                 d[idx] = y.clamp(-2_147_483_648.0, 2_147_483_647.0) as i32;
@@ -272,9 +332,12 @@ impl Engine {
         match cmd_code {
             EFFECT_CMD_INIT => {
                 self.volume_db = 0.0;
-                self.active_phon = REFERENCE_PHON;
+                self.last_log_db = 0.0;
+                self.active_phon = filter::REFERENCE_PHON;
+                self.active_weight = filter::signature_weight(0.0);
                 self.reset_state();
                 self.redesign(true);
+                self.diag_log("init");
                 write_status(reply_size, reply_data, 0)
             }
             EFFECT_CMD_SET_CONFIG => {

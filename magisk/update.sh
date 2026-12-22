@@ -82,7 +82,7 @@ install_zip() {
       [ -x "$k" ] || continue
       out=$("$k" module install "$zip" 2>&1)
       rc=$?
-      echo "ksud: $out"
+      [ "$rc" -eq 0 ] || echo "ksud: $out"
       return "$rc"
     done
     echo "update: ksud not found"
@@ -92,10 +92,10 @@ install_zip() {
   if [ -n "$APATCH" ] || [ -d /data/adb/ap ]; then
     for a in /data/adb/ap/bin/apd /data/adb/apd; do
       [ -x "$a" ] || continue
-      out=$("$a" module install "$zip" 2>&1)
-      rc=$?
-      echo "apd: $out"
-      return "$rc"
+    out=$("$a" module install "$zip" 2>&1)
+    rc=$?
+    [ "$rc" -eq 0 ] || echo "apd: $out"
+    return "$rc"
     done
     echo "update: apd not found"
     return 1
@@ -105,7 +105,7 @@ install_zip() {
     [ -x "$m" ] || continue
     out=$("$m" --install-module "$zip" 2>&1)
     rc=$?
-    echo "magisk: $out"
+    [ "$rc" -eq 0 ] || echo "magisk: $out"
     return "$rc"
   done
 

@@ -15,6 +15,57 @@ const PROBE_DB: f32 = 0.25;
 pub const DESIGN_MAX_HZ: f64 = 16000.0;
 pub const DESIGN_FLOOR_HZ: f64 = 20.0;
 
+pub const REFERENCE_PHON: f64 = 90.0;
+pub const MIN_PHON: f64 = 30.0;
+pub const PHON_SLOPE: f64 = 1.5;
+pub const MAX_BOOST_DB: f64 = 18.0;
+/// 编译期模式开关。true = harman（默认，v0.2 行为）；false = iso（v0.1.1 原样：
+/// k=1、上限 15 dB、无 Harman 层）。v0.2.0 不做运行时切换。
+pub const HARMAN: bool = true;
+
+pub fn max_boost_db() -> f64 {
+    if HARMAN {
+        MAX_BOOST_DB
+    } else {
+        15.0
+    }
+}
+
+/// 音量数字衰减（dB，<= 0）映射到等响模型使用的 phon。
+/// 斜率 1.5 让 15 dB 衰减对应 22.5 phon 的听感落差，低音量补偿更明显。
+pub fn phon_for_volume(volume_db: f32) -> f64 {
+    let slope = if HARMAN { PHON_SLOPE } else { 1.0 };
+    (REFERENCE_PHON + slope * volume_db as f64).clamp(MIN_PHON, REFERENCE_PHON)
+}
+
+/// Harman 音色层的音量权重：满音量给 35%，衰减 15 dB 及以上给满 100%。
+pub fn signature_weight(volume_db: f32) -> f32 {
+    if !HARMAN {
+        return 0.0;
+    }
+    const FLOOR: f32 = 0.35;
+    const FULL_DB: f32 = 15.0;
+    (FLOOR + (1.0 - FLOOR) * (volume_db.abs() / FULL_DB).min(1.0)).clamp(FLOOR, 1.0)
+}
+
+/// 外放版 Harman 风味：低频味放在手机喇叭真正能推出来的 150–500 Hz，
+/// 3 kHz 提人声，9 kHz 高架提通透。耳机版不启用。
+pub struct SignatureBand {
+    pub freq: f32,
+    pub q: f32,
+    pub gain_db: f32,
+    pub shelf: bool,
+}
+
+pub const SIG_SECTIONS: usize = 4;
+pub const SIGNATURE: [SignatureBand; SIG_SECTIONS] = [
+    // warmth / body / presence / air
+    SignatureBand { freq: 180.0, q: 0.8, gain_db: 5.0, shelf: false },
+    SignatureBand { freq: 450.0, q: 1.0, gain_db: 1.5, shelf: false },
+    SignatureBand { freq: 3000.0, q: 1.0, gain_db: 2.0, shelf: false },
+    SignatureBand { freq: 9000.0, q: 0.707, gain_db: 2.5, shelf: true },
+];
+
 /// 目标补偿曲线。测试与实现共用同一份，避免两处各写一遍导致验证失真。
 ///
 /// 补偿带限定在 20 Hz..16 kHz：以上频段锚点不可靠，硬提只会在近奈奎斯特处
@@ -112,8 +163,55 @@ pub fn peaking(sample_rate: f32, center: f32, q: f32, gain_db: f32) -> Coeffs {
     }
 }
 
+pub fn high_shelf(sample_rate: f32, center: f32, q: f32, gain_db: f32) -> Coeffs {
+    if gain_db.abs() < 1.0e-4 {
+        return Coeffs::BYPASS;
+    }
+    let a = 10f32.powf(gain_db / 40.0);
+    let w0 = core::f32::consts::TAU * center / sample_rate;
+    let (sin, cos) = (w0.sin(), w0.cos());
+    let alpha = sin / (2.0 * q);
+    let beta = 2.0 * a.sqrt() * alpha;
+    let a0 = (a + 1.0) - (a - 1.0) * cos + beta;
+    Coeffs {
+        b0: (a * ((a + 1.0) + (a - 1.0) * cos + beta)) / a0,
+        b1: (-2.0 * a * ((a - 1.0) + (a + 1.0) * cos)) / a0,
+        b2: (a * ((a + 1.0) + (a - 1.0) * cos - beta)) / a0,
+        a1: (2.0 * ((a - 1.0) - (a + 1.0) * cos)) / a0,
+        a2: ((a + 1.0) - (a - 1.0) * cos - beta) / a0,
+    }
+}
+
+/// 4 段 Harman 签名 biquad，增益按 weight 缩放。采样率过低时对应频段旁路。
+pub fn signature_coeffs(sample_rate: f32, weight: f32) -> [Coeffs; SIG_SECTIONS] {
+    let mut out = [Coeffs::BYPASS; SIG_SECTIONS];
+    for (i, b) in SIGNATURE.iter().enumerate() {
+        if b.freq >= sample_rate * 0.45 {
+            continue;
+        }
+        let g = b.gain_db * weight;
+        out[i] = if b.shelf {
+            high_shelf(sample_rate, b.freq, b.q, g)
+        } else {
+            peaking(sample_rate, b.freq, b.q, g)
+        };
+    }
+    out
+}
+
+/// 签名层的实际幅频响应（dB），按引擎的 biquad 计算，不做近似。
+pub fn signature_response_db(f: f32, sample_rate: f32, weight: f32) -> f32 {
+    let c = signature_coeffs(sample_rate, weight);
+    let mut db = 0.0f32;
+    for i in 0..SIG_SECTIONS {
+        db += 20.0 * c[i].mag_at(f, sample_rate).max(1.0e-9).log10();
+    }
+    db
+}
+
 pub struct Design {
     pub coeffs: [Coeffs; SECTIONS],
+    pub sig: [Coeffs; SIG_SECTIONS],
     pub preamp_db: f32,
     /// 单段最大提升量，只被 selftest 读取用于报告。
     #[allow(dead_code)]
@@ -175,6 +273,7 @@ pub fn design(
     current_phon: f64,
     max_boost_db: f64,
     max_cut_db: f64,
+    sig_weight: f32,
 ) -> Design {
     let nyquist = (sample_rate as f64) * 0.44;
     let lo = max_cut_db as f32;
@@ -268,6 +367,7 @@ pub fn design(
     // 做逐样本软限幅，正常节目不会触发。
     Design {
         coeffs,
+        sig: signature_coeffs(sample_rate, sig_weight),
         preamp_db: 0.0,
         peak_boost_db: peak_boost,
     }
