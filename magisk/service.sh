@@ -1,6 +1,7 @@
 #!/system/bin/sh
-# EquiLoud - late boot check
+# EquiLoud - late boot check + scheduled cloud update check
 
+MODDIR=${0%/*}
 LOG=/data/local/tmp/equiloud.log
 
 until [ "$(getprop sys.boot_completed)" = "1" ]; do sleep 3; done
@@ -18,4 +19,9 @@ sleep 8
   pidof audioserver
   echo "-- flinger"
   timeout 6 dumpsys media.audio_flinger 2>/dev/null | grep -i -E 'equiloud|effect' | head -n 20
-} > "$LOG" 2>&1
+} >> "$LOG" 2>&1
+
+# Cloud update: pull update.json at most once per UPDATE_GAP, install through
+# the active manager when a newer versionCode is published. The module Action
+# button (action.sh) runs the same check without the rate limit.
+[ -f "$MODDIR/update.sh" ] && sh "$MODDIR/update.sh" check >> "$LOG" 2>&1

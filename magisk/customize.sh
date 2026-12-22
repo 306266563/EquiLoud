@@ -1,20 +1,27 @@
 #!/system/bin/sh
 #
 # EquiLoud - ISO 226 equal-loudness compensation
-# Magisk module installer
+# Module installer for Magisk, KernelSU and APatch
 #
-# Overlay layout: every target is staged under $MODPATH/system, because Magisk
-# maps $MODPATH/system/vendor onto /vendor and $MODPATH/system/odm onto /odm.
+# Overlay layout: every target is staged under $MODPATH/system, because all
+# three managers map $MODPATH/system/vendor onto /vendor (and /odm likewise).
 # Staging a second copy at $MODPATH/vendor would make the overlay report a
-# duplicate mount point.
+# duplicate mount point, and KernelSU/APatch move system/<part> out to
+# $MODPATH/<part> with a symlink back, so the staged paths must stay inside
+# $MODPATH/system for that rewrite to find them.
 
 NAME=equiloud
 UUID=6c7a1e2f-3b4d-4a9c-9f21-8e5d7c0a1b34
 VER=$(grep_prop version "$MODPATH/module.prop")
 
+MANAGER=Magisk
+[ -n "$KSU" ] && MANAGER=KernelSU
+[ -n "$APATCH" ] && MANAGER=APatch
+
 ui_print " "
 ui_print "  EquiLoud $VER"
 ui_print "  Android $(getprop ro.build.version.release) / API $(getprop ro.build.version.sdk)"
+ui_print "  manager: $MANAGER"
 ui_print " "
 
 case "$ARCH" in
@@ -167,13 +174,23 @@ o_eff=$(grep -c '<effect ' "$XML_SRC")
 ui_print "- injected: 1 library, 1 effect, $n_apply postprocess apply"
 
 rm -rf "$MODPATH/payload"
-for f in post-fs-data.sh service.sh uninstall.sh customize.sh; do
+for f in post-fs-data.sh service.sh update.sh action.sh uninstall.sh customize.sh; do
   [ -f "$MODPATH/$f" ] && set_perm "$MODPATH/$f" 0 0 0755
 done
 set_perm "$MODPATH/module.prop" 0 0 0644
 set_perm_recursive "$MODPATH/system" 0 0 0755 0644
 
+# $MODPATH/system is mapped onto /system, where system_file is the right
+# label. /vendor and /odm are not /system: files there keep their own labels.
+# A vendor soundfx library is vendor_file; an audio_effects.xml under
+# /vendor/etc or /odm/etc is vendor_configs_file.
+set_perm "$MODPATH/system/vendor/$LIBDIR/soundfx/libequiloud.so" 0 0 0644 u:object_r:vendor_file:s0
+case "$XML_SRC" in
+  /vendor/*|/odm/*) set_perm "$XML_TARGET" 0 0 0644 u:object_r:vendor_configs_file:s0 ;;
+esac
+
 ui_print " "
 ui_print "- installed, reboot to apply"
 ui_print "- after boot: cat /data/local/tmp/equiloud.log"
+ui_print "- check for updates: manager update button or module Action"
 ui_print " "

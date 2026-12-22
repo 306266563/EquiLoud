@@ -31,26 +31,32 @@ pub fn anchor_frequency(i: usize) -> f64 {
     FREQ[i]
 }
 
+/// 直接按锚点下标求声压级，selftest 逐锚点对表时用；库内走频率版
+/// `spl_for_phon_at`，所以 cdylib 编译里没有调用方。
 #[allow(dead_code)]
-pub fn anchor_phon_floor() -> f64 {
-    THRESHOLD_R
+pub fn spl_for_phon_at_index(i: usize, phon: f64) -> f64 {
+    spl_from(ALPHA_F[i], THRESHOLD_F[i], EAR_TRANSFER[i], phon)
 }
 
-fn interpolate(table: &[f64; 31], f: f64) -> f64 {
+/// 在相邻两个锚点频率之间定位，返回 (下锚点, 上锚点, 对数频率插值系数)。
+///
+/// 做法参考 stoatworks-labs/contourtonist 的 EqualLoudness.cpp：等响曲线只
+/// 在表列频率上给出 αf、Tf、Lu，锚点之间应当插值的是曲线本身（声压级），
+/// 而不是把三个系数各自插值后再代入公式——后者在 8k→10k→12.5k 这种
+/// 系数剧烈变化的区段会被非线性放大成偏离标准曲线的误差。
+fn locate(f: f64) -> (usize, usize, f64) {
     if f <= FREQ[0] {
-        return table[0];
+        return (0, 0, 0.0);
     }
     if f >= FREQ[30] {
-        return table[30];
+        return (30, 30, 0.0);
     }
     let mut lo = 0usize;
     while lo + 1 < 31 && FREQ[lo + 1] < f {
         lo += 1;
     }
-    let x0 = FREQ[lo];
-    let x1 = FREQ[lo + 1];
-    let t = (f - x0) / (x1 - x0);
-    table[lo] + t * (table[lo + 1] - table[lo])
+    let t = (f.ln() - FREQ[lo].ln()) / (FREQ[lo + 1].ln() - FREQ[lo].ln());
+    (lo, lo + 1, t)
 }
 
 #[inline]
@@ -66,18 +72,14 @@ fn spl_from(af: f64, lf: f64, lu: f64, phon: f64) -> f64 {
     (10.0 / af) * inner.log10() - lu
 }
 
-#[allow(dead_code)]
-pub fn spl_for_phon_at_index(i: usize, phon: f64) -> f64 {
-    spl_from(ALPHA_F[i], THRESHOLD_F[i], EAR_TRANSFER[i], phon)
-}
-
 pub fn spl_for_phon_at(f: f64, phon: f64) -> f64 {
-    spl_from(
-        interpolate(&ALPHA_F, f),
-        interpolate(&THRESHOLD_F, f),
-        interpolate(&EAR_TRANSFER, f),
-        phon,
-    )
+    let (lo, hi, t) = locate(f);
+    if lo == hi {
+        return spl_from(ALPHA_F[lo], THRESHOLD_F[lo], EAR_TRANSFER[lo], phon);
+    }
+    let a = spl_from(ALPHA_F[lo], THRESHOLD_F[lo], EAR_TRANSFER[lo], phon);
+    let b = spl_from(ALPHA_F[hi], THRESHOLD_F[hi], EAR_TRANSFER[hi], phon);
+    a + t * (b - a)
 }
 
 pub fn compensation_db(f: f64, reference_phon: f64, current_phon: f64) -> f64 {
@@ -89,11 +91,6 @@ pub fn compensation_db(f: f64, reference_phon: f64, current_phon: f64) -> f64 {
     } else {
         0.0
     }
-}
-
-#[allow(dead_code)]
-pub fn level_offset_db(reference_phon: f64, current_phon: f64) -> f64 {
-    reference_phon - current_phon
 }
 
 #[allow(dead_code)]

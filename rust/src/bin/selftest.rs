@@ -1,3 +1,4 @@
+#[allow(dead_code)]
 #[path = "../filter.rs"]
 mod filter;
 #[path = "../iso226.rs"]

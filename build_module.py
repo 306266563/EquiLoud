@@ -1,9 +1,9 @@
 """
-Package the Magisk module zip.
+Package the module zip.
 
 Stages magisk/ into a build directory, adds the three cross-compiled shared
 objects under payload/, then writes a zip with POSIX modes preserved so the
-Magisk installer sees the shell scripts as executable.
+installer of Magisk, KernelSU or APatch sees the shell scripts as executable.
 
 Usage: python build_module.py
 """
@@ -26,14 +26,16 @@ ABIS = [
     ("x86_64-linux-android", "x86_64"),
 ]
 
-EXECUTABLE = {"customize.sh", "post-fs-data.sh", "service.sh", "uninstall.sh",
-              "update-binary"}
+EXECUTABLE = {"customize.sh", "post-fs-data.sh", "service.sh", "update.sh",
+              "action.sh", "uninstall.sh", "update-binary"}
 
 REQUIRED = [
     "module.prop",
     "customize.sh",
     "post-fs-data.sh",
     "service.sh",
+    "update.sh",
+    "action.sh",
     "uninstall.sh",
     "META-INF/com/google/android/update-binary",
     "META-INF/com/google/android/updater-script",

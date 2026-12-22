@@ -112,13 +112,12 @@ pub fn peaking(sample_rate: f32, center: f32, q: f32, gain_db: f32) -> Coeffs {
     }
 }
 
-#[allow(dead_code)]
 pub struct Design {
     pub coeffs: [Coeffs; SECTIONS],
     pub preamp_db: f32,
+    /// 单段最大提升量，只被 selftest 读取用于报告。
+    #[allow(dead_code)]
     pub peak_boost_db: f32,
-    pub peak_total_db: f32,
-    pub fit_error_db: f32,
 }
 
 fn solve_ridge(mut a: [[f32; SECTIONS]; SECTIONS], mut b: [f32; SECTIONS], ridge: f32) -> [f32; SECTIONS] {
@@ -168,14 +167,6 @@ fn solve_ridge(mut a: [[f32; SECTIONS]; SECTIONS], mut b: [f32; SECTIONS], ridge
         x[col] = s / d;
     }
     x
-}
-
-fn cascade_db(coeffs: &[Coeffs; SECTIONS], freq: f32, sample_rate: f32) -> f32 {
-    let mut sum = 0.0f32;
-    for c in coeffs.iter() {
-        sum += 20.0 * c.mag_at(freq, sample_rate).max(1.0e-9).log10();
-    }
-    sum
 }
 
 pub fn design(
@@ -262,37 +253,14 @@ pub fn design(
         coeffs[i] = peaking(sample_rate, CENTERS[i], Q, gains[i]);
     }
 
-    let mut peak_total = 0.0f32;
-    let mut worst = 0.0f32;
-    for a in 0..iso226::ANCHOR_COUNT {
-        let f = anchors[a];
-        let got = cascade_db(&coeffs, f, sample_rate);
-        if got > peak_total {
-            peak_total = got;
-        }
-        let err = (got - wanted[a]).abs();
-        if err > worst {
-            worst = err;
-        }
-    }
-    for i in 0..64 {
-        let f = 20.0f32 * (1000.0f32 / 20.0).powf(i as f32 / 63.0);
-        if f as f64 > nyquist {
-            break;
-        }
-        let got = cascade_db(&coeffs, f, sample_rate);
-        if got > peak_total {
-            peak_total = got;
-        }
-    }
-
+    // 只留单段最大提升量，供 selftest 报告；整链峰值与拟合残差曾作为诊断
+    // 字段导出，但没有任何调用方读取，随 95 次 cascade_db 的空转一并删掉。
     let mut peak_boost = 0.0f32;
     for i in 0..SECTIONS {
         if gains[i] > peak_boost {
             peak_boost = gains[i];
         }
     }
-    let _ = peak_total;
 
     // 不做整体前级衰减。补偿量随音量的下降而增大，而输入信号已被音量线性
     // 增益压低，两者正好互补：满音量下补偿为零，不需要余量；低音量下提升
@@ -302,8 +270,6 @@ pub fn design(
         coeffs,
         preamp_db: 0.0,
         peak_boost_db: peak_boost,
-        peak_total_db: peak_total,
-        fit_error_db: worst,
     }
 }
 
