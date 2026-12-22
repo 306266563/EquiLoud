@@ -1,6 +1,6 @@
 {
-  "version": "v0.2.0",
-  "versionCode": 3,
-  "zipUrl": "https://github.com/306266563/EquiLoud/releases/download/v0.2.0/EquiLoud-v0.2.0.zip",
-  "changelog": "v0.2.0\n- 新增外放版 Harman 音色层（180/450/3k/9k 四段），随音量自动加重\n- 低音量等响补偿加量：phon 斜率 1.5，单段提升上限 18 dB\n- 状态卡新增 volume 行，可确认音量与效果已生效"
+  "version": "v0.2.1",
+  "versionCode": 4,
+  "zipUrl": "https://github.com/306266563/EquiLoud/releases/download/v0.2.1/EquiLoud-v0.2.1.zip",
+  "changelog": "v0.2.1\n- 修复已启用旧版时覆盖安装误报 already declares equiloud 的问题，APatch 可直接升级\n- 兼容 OEM 配置中的自闭合 postprocess 节点"
 }
