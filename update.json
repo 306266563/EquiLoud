@@ -1,6 +1,6 @@
 {
-  "version": "v0.2.1",
-  "versionCode": 4,
-  "zipUrl": "https://github.com/306266563/EquiLoud/releases/download/v0.2.1/EquiLoud-v0.2.1.zip",
-  "changelog": "v0.2.1\n- 修复已启用旧版时覆盖安装误报 already declares equiloud 的问题，APatch 可直接升级\n- 兼容 OEM 配置中的自闭合 postprocess 节点"
+  "version": "v0.3.0",
+  "versionCode": 5,
+  "zipUrl": "https://github.com/306266563/EquiLoud/releases/download/v0.3.0/EquiLoud-v0.3.0.zip",
+  "changelog": "v0.3.0\n- 新增 speaker / iso / headphone 三档与 strength 0–100，默认仍为 speaker 100\n- 新增 equiloud-ctl.sh：status / mode / strength / reset，配置非法时整份回退\n- 修复低采样率高频滤波段可能发散的问题\n- 默认档响应与 v0.2.1 对齐；属性与 SELinux 文件通道待真机确认"
 }

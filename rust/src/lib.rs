@@ -1,4 +1,5 @@
 mod abi;
+mod config;
 mod engine;
 mod filter;
 mod iso226;
@@ -59,11 +60,12 @@ pub extern "C" fn equiloud_abi_probe() -> u32 {
 
 #[no_mangle]
 pub extern "C" fn equiloud_compensation_db(freq_hz: f32, volume_db: f32) -> f32 {
-    let phon = crate::filter::phon_for_volume(volume_db);
-    let weight = crate::filter::signature_weight(volume_db);
+    let mode = crate::filter::Mode::Speaker;
+    let phon = crate::filter::phon_for_volume(mode, volume_db);
+    let weight = crate::filter::signature_weight(mode, volume_db);
     // 诊断辅助函数：签名层按 48 kHz 名义采样率计算，实时引擎用实际采样率。
     let iso = crate::iso226::compensation_db(freq_hz as f64, crate::filter::REFERENCE_PHON, phon);
-    let sig = crate::filter::signature_response_db(freq_hz, 48_000.0, weight) as f64;
+    let sig = crate::filter::signature_response_db(mode, freq_hz, 48_000.0, weight) as f64;
     (iso + sig) as f32
 }
 
@@ -77,13 +79,15 @@ pub extern "C" fn equiloud_design_gains(
     if out.is_null() {
         return 0.0;
     }
-    let phon = crate::filter::phon_for_volume(volume_db);
-    let weight = crate::filter::signature_weight(volume_db);
+    let mode = crate::filter::Mode::Speaker;
+    let phon = crate::filter::phon_for_volume(mode, volume_db);
+    let weight = crate::filter::signature_weight(mode, volume_db);
     let d = crate::filter::design(
+        mode,
+        crate::filter::DEFAULT_STRENGTH,
         sample_rate,
         crate::filter::REFERENCE_PHON,
         phon,
-        crate::filter::max_boost_db(),
         0.0,
         weight,
     );

@@ -1,4 +1,5 @@
 use crate::abi::*;
+use crate::config;
 use crate::filter::{self, Coeffs, Design, State, MAX_CHANNELS, SECTIONS, SIG_SECTIONS};
 use core::ffi::c_void;
 
@@ -40,6 +41,10 @@ pub struct Engine {
     format: u32,
     volume_db: f32,
     last_log_db: f32,
+    mode: filter::Mode,
+    strength: u8,
+    config_invalid: bool,
+    config_source: config::Source,
     active_phon: f64,
     active_weight: f32,
     design: Design,
@@ -50,8 +55,18 @@ pub struct Engine {
 
 impl Engine {
     fn new() -> Self {
-        let weight = filter::signature_weight(0.0);
-        let design = filter::design(48000.0, filter::REFERENCE_PHON, filter::REFERENCE_PHON, filter::max_boost_db(), MIN_CUT_DB, weight);
+        let mode = filter::Mode::Speaker;
+        let strength = filter::DEFAULT_STRENGTH;
+        let weight = filter::signature_weight(mode, 0.0);
+        let design = filter::design(
+            mode,
+            strength,
+            48000.0,
+            filter::REFERENCE_PHON,
+            filter::REFERENCE_PHON,
+            MIN_CUT_DB,
+            weight,
+        );
         Engine {
             itfe: &INTERFACE,
             config: EffectConfig {
@@ -63,6 +78,10 @@ impl Engine {
             format: AUDIO_FORMAT_PCM_16_BIT,
             volume_db: 0.0,
             last_log_db: 0.0,
+            mode,
+            strength,
+            config_invalid: false,
+            config_source: config::Source::Default,
             active_phon: filter::REFERENCE_PHON,
             active_weight: weight,
             design,
@@ -82,11 +101,19 @@ impl Engine {
     /// 同时写 logcat（tag=EquiLoud），Action 状态卡两处都会找。
     fn diag_log(&self, note: &str) {
         use std::io::Write;
-        let phon = filter::phon_for_volume(self.volume_db);
-        let weight = filter::signature_weight(self.volume_db);
+        let phon = filter::phon_for_volume(self.mode, self.volume_db);
+        let weight = filter::signature_weight(self.mode, self.volume_db);
         let line = format!(
-            "vol={:+.1} dB phon={:.1} weight={:.2} boost={:+.1} dB {}",
-            self.volume_db, phon, weight, self.design.peak_boost_db, note
+            "vol={:+.1} dB phon={:.1} weight={:.2} boost={:+.1} dB mode={} strength={} source={}{} {}",
+            self.volume_db,
+            phon,
+            weight,
+            self.design.peak_boost_db,
+            self.mode.name(),
+            self.strength,
+            self.config_source.name(),
+            if self.config_invalid { " invalid=1 invalid config" } else { "" },
+            note
         );
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(DIAG_PATH) {
             let _ = writeln!(f, "{}", line);
@@ -96,6 +123,38 @@ impl Engine {
             if let Ok(text) = std::ffi::CString::new(line) {
                 __android_log_write(4, b"EquiLoud\0".as_ptr() as *const core::ffi::c_char, text.as_ptr());
             }
+        }
+    }
+
+    /// Non-realtime configuration load. Returns true when anything the engine
+    /// reports or uses changed, including invalid/source metadata.
+    fn poll_config(&mut self) -> bool {
+        let loaded = config::load();
+        let changed = loaded.config.mode != self.mode
+            || loaded.config.strength != self.strength
+            || loaded.invalid != self.config_invalid
+            || loaded.source != self.config_source;
+        if changed {
+            self.mode = loaded.config.mode;
+            self.strength = loaded.config.strength;
+            self.config_invalid = loaded.invalid;
+            self.config_source = loaded.source;
+        }
+        changed
+    }
+
+    /// Poll in a non-volume command (ENABLE / SET_DEVICE). A configuration
+    /// change is applied immediately and logged as `config`, independent of
+    /// how much the volume moved since the last log line.
+    fn refresh_for_command(&mut self, note: &str) -> bool {
+        if self.poll_config() {
+            self.reset_state();
+            self.redesign(true);
+            self.last_log_db = self.volume_db;
+            self.diag_log(note);
+            true
+        } else {
+            false
         }
     }
 
@@ -111,7 +170,12 @@ impl Engine {
             self.format = (out.format as u32) & AUDIO_FORMAT_MASK;
         }
         self.config = cfg.clone();
+        let changed = self.poll_config();
         self.redesign(true);
+        if changed {
+            self.last_log_db = self.volume_db;
+            self.diag_log("config");
+        }
     }
 
     fn set_volume(&mut self, data: *mut c_void, size: u32) {
@@ -128,8 +192,19 @@ impl Engine {
         }
         let linear = loudest as f32 / 16_777_216.0;
         let db = gain_to_db(linear);
-        if (db - self.volume_db).abs() > 0.05 {
+        let volume_changed = (db - self.volume_db).abs() > 0.05;
+        if volume_changed {
             self.volume_db = db;
+        }
+        let config_changed = self.poll_config();
+        if config_changed {
+            self.reset_state();
+            self.redesign(true);
+            self.last_log_db = self.volume_db;
+            self.diag_log("config");
+            return;
+        }
+        if volume_changed {
             self.redesign(false);
         }
         if (db - self.last_log_db).abs() > 0.5 {
@@ -139,8 +214,9 @@ impl Engine {
     }
 
     fn redesign(&mut self, force: bool) {
-        let phon = filter::phon_for_volume(self.volume_db);
-        let weight = filter::signature_weight(self.volume_db);
+        let mode = self.mode;
+        let phon = filter::phon_for_volume(mode, self.volume_db);
+        let weight = filter::signature_weight(mode, self.volume_db);
         if !force
             && (phon - self.active_phon).abs() < REDESIGN_THRESHOLD_DB as f64
             && (weight - self.active_weight).abs() < 0.01
@@ -150,10 +226,11 @@ impl Engine {
         self.active_phon = phon;
         self.active_weight = weight;
         self.design = filter::design(
+            mode,
+            self.strength,
             self.sample_rate,
             filter::REFERENCE_PHON,
             phon,
-            filter::max_boost_db(),
             MIN_CUT_DB,
             weight,
         );
@@ -169,7 +246,9 @@ impl Engine {
         in_buffer: *mut AudioBuffer,
         out_buffer: *mut AudioBuffer,
     ) -> i32 {
-        if !self.enabled {
+        // strength=0 is a true bypass: return before touching any buffer,
+        // exactly like a disabled effect. The limiter is not run either.
+        if !self.enabled || self.strength == 0 {
             return ENODATA;
         }
 
@@ -334,7 +413,8 @@ impl Engine {
                 self.volume_db = 0.0;
                 self.last_log_db = 0.0;
                 self.active_phon = filter::REFERENCE_PHON;
-                self.active_weight = filter::signature_weight(0.0);
+                self.active_weight = filter::signature_weight(filter::Mode::Speaker, 0.0);
+                let _ = self.poll_config();
                 self.reset_state();
                 self.redesign(true);
                 self.diag_log("init");
@@ -356,6 +436,7 @@ impl Engine {
             EFFECT_CMD_ENABLE => {
                 self.reset_state();
                 self.enabled = true;
+                self.refresh_for_command("config");
                 write_status(reply_size, reply_data, 0)
             }
             EFFECT_CMD_DISABLE => {
@@ -366,7 +447,11 @@ impl Engine {
                 self.set_volume(cmd_data, cmd_size);
                 0
             }
-            EFFECT_CMD_SET_DEVICE | EFFECT_CMD_SET_AUDIO_MODE | EFFECT_CMD_SET_AUDIO_SOURCE => 0,
+            EFFECT_CMD_SET_DEVICE => {
+                self.refresh_for_command("config");
+                0
+            }
+            EFFECT_CMD_SET_AUDIO_MODE | EFFECT_CMD_SET_AUDIO_SOURCE => 0,
             EFFECT_CMD_GET_CONFIG => {
                 if reply_data.is_null() || reply_size.is_null() {
                     return EINVAL;

@@ -7,6 +7,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [EquiLoud 0.3.0] - 2026-12-24
+
+### Added
+
+- Runtime profiles `speaker` (default, v0.2.1 sound), `iso` (legacy pure
+  equal-loudness, slope 1.0, 15 dB cap, no voicing) and experimental
+  `headphone` (speaker phon mapping and cap plus a draft +6 dB low shelf at
+  100 Hz Q 0.707 and +3 dB high shelf at 10 kHz Q 0.707). `filter::Mode`
+  replaces the compile-time `HARMAN` switch.
+- Runtime `strength` 0–100 (default 100). `0` returns `ENODATA` before touching
+  the buffer (true bypass, no limiter); `1..99` scales the equal-loudness target
+  and the voicing weight by `s/100` before fitting; `100` is the full design.
+  Phon mapping, volume weight, profile constants and boost caps do not scale.
+- `magisk/equiloud-ctl.sh` (installed executable): `status`, `mode
+  speaker|iso|headphone`, `strength 0..100`, `reset`, `help`. Writes are read
+  back. It first writes `persist.equiloud.mode` / `persist.equiloud.strength`
+  through `setprop` or the manager's `resetprop`, clears partial properties on
+  failure, and otherwise writes a root-owned 0644
+  `/data/misc/audioserver/equiloud.conf` (fallback `/data/misc/audio/`) with a
+  best-effort `audioserver_data_file` label and atomic rename.
+- `rust/src/config.rs`: pure parser and loader. A non-empty either-or property
+  pair overrides the file; empty properties fall back to the first existing
+  config file; missing both gives defaults. Unknown mode, non-integer or
+  out-of-range strength, duplicate/unknown/malformed file content invalidate
+  the whole configuration and fall back to `speaker` 100 with `invalid=1`.
+- Engine diagnostics now carry `mode=... strength=... source=...` and
+  `invalid=1 invalid config` when rejected; a changed profile is logged
+  immediately as `config` in non-realtime callbacks (`INIT`, `SET_CONFIG`,
+  `ENABLE`, `SET_VOLUME`, `SET_DEVICE`). The Action card gains a `profile` row.
+- `test/cli_validate_test.sh`: 22 checks for CLI syntax, exit status 2 on
+  invalid usage and help contents.
+
+### Fixed
+
+- `filter::peaking` bypasses gains below 1e-4 dB and centres at or above
+  `0.45*sample_rate`. Previously an RBJ bell beyond Nyquist produced poles
+  outside the unit circle at low sample rates (990 Hz and above at 8 kHz), so
+  the cascade diverged. All 3333 profile × strength × sample-rate stability
+  configurations now stay finite and bounded.
+
+### Measured (host, release)
+
+- `selftest`: 75 checks passed, 0 failed; `cargo test --release --lib`: 5 passed.
+- Speaker 100 at 48 kHz is unchanged: the 40-cell v0.2.1 acceptance table has
+  zero differences; worst anchor residual 0.51 dB at 20 kHz (-15 dB); peak
+  section boost 9.81 dB; program-like 0.5-peak signal limiter engagement 0.00%.
+- All integer strengths 1–99 × three profiles at 48 kHz: worst fit 0.404 dB
+  (`speaker` s=99). The s=0/25/50/75/100 tables are within 0.41 dB at -12 dB.
+- Stability matrix: 3333/3333, maximum output peak 0.993957 under the 0.999
+  ceiling, maximum state magnitude 1.096.
+- f32 vs i16 max difference 0.0000305; f32 vs i32 at most 3e-10 across all
+  three profiles and sampled strengths.
+- Higher-rate speaker 100 residuals remain as inherited: 0.40 dB (44.1 kHz),
+  0.51 (48 kHz), 1.59 (96 kHz), 5.75 (192 kHz, 25 kHz anchor). Strength fit
+  acceptance and the tables use 48 kHz; intermediate high-rate designs are not
+  claimed to meet 0.50 dB.
+
+### Changed
+
+- `magisk/module.prop`: version v0.3.0, versionCode 5, description lists the
+  runtime profiles and strength.
+- `magisk/action.sh`: adds the profile row and invalid-config fallback marker.
+- `build_module.py`: requires and marks executable `equiloud-ctl.sh`.
+- `README.md`: runtime controls, configuration precedence, device-dependent
+  SELinux/property caveats, rollback, new measured tables and build checks.
+
+### Known limits
+
+- No Android device was connected for this release. Property persistence,
+  manager-specific `resetprop` flags, SELinux file readability by audioserver
+  and acoustic results for the headphone draft are not verified on hardware.
+  `speaker` 100 remains the default and the previous sound.
+
 ## [EquiLoud 0.2.1] - 2026-12-22
 
 ### Fixed
@@ -161,7 +234,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `test/xml_inject.py` reference implementation and four `audio_effects.xml`
   fixtures.
 
-[Unreleased]: https://github.com/306266563/EquiLoud/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/306266563/EquiLoud/compare/v0.3.0...HEAD
+[EquiLoud 0.3.0]: https://github.com/306266563/EquiLoud/compare/v0.2.1...v0.3.0
 [EquiLoud 0.2.1]: https://github.com/306266563/EquiLoud/compare/v0.2.0...v0.2.1
 [EquiLoud 0.2.0]: https://github.com/306266563/EquiLoud/releases/tag/v0.2.0
 [EquiLoud 0.1.1]: https://github.com/306266563/EquiLoud/compare/v0.1.0...v0.1.1

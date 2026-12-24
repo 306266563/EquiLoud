@@ -27,7 +27,7 @@ ABIS = [
 ]
 
 EXECUTABLE = {"customize.sh", "post-fs-data.sh", "service.sh", "update.sh",
-              "action.sh", "uninstall.sh", "update-binary"}
+              "action.sh", "uninstall.sh", "update-binary", "equiloud-ctl.sh"}
 
 REQUIRED = [
     "module.prop",
@@ -36,6 +36,7 @@ REQUIRED = [
     "service.sh",
     "update.sh",
     "action.sh",
+    "equiloud-ctl.sh",
     "uninstall.sh",
     "META-INF/com/google/android/update-binary",
     "META-INF/com/google/android/updater-script",

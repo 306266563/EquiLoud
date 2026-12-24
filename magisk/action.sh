@@ -78,6 +78,21 @@ if [ -n "$pid" ]; then row audioserver OK "pid $pid"; else row audioserver -- "n
 if [ "$fx" -eq 1 ]; then row effect OK active; else row effect -- "not loaded"; fi
 if [ -n "$live" ]; then row volume OK "$live"; else row volume -- "no data yet"; fi
 
+# Profile actually reported by the engine in its last log line. A missing
+# mode= field means an old line or no engine report at all.
+live_mode=$(printf '%s\n' "$live" | sed -n 's/.* mode=\([^ ]*\).*/\1/p')
+live_strength=$(printf '%s\n' "$live" | sed -n 's/.* strength=\([^ ]*\).*/\1/p')
+live_source=$(printf '%s\n' "$live" | sed -n 's/.* source=\([^ ]*\).*/\1/p')
+live_note=""
+case "$live" in
+  *invalid=1*) live_note=" (invalid config, fallback speaker/100)";;
+esac
+if [ -n "$live_mode" ] && [ -n "$live_strength" ]; then
+  row profile OK "mode=$live_mode strength=$live_strength source=${live_source:-?}$live_note"
+else
+  row profile -- "no engine data yet"
+fi
+
 echo
 echo "$RULE"
 
